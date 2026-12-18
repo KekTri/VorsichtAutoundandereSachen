@@ -7,3 +7,6 @@ __pycache__/
 
 # download caches
 .cache/
+
+# macOS
+.DS_Store
