@@ -1,13 +1,5 @@
 # VorsichtAuto
 
-## Downloading data
-
-Data in the `/data` directory is tracked by dvc. To download the KITTI dataset run
-
-```bash
-uv run download-kitti
-```
-
 ## Tools
 
 ### Managing dependencies and virtual environments - uv
@@ -33,14 +25,20 @@ or activate virtual environment
 
 ### Using dvc
 
-Install dvc system-wide with
+Use dvc with
 ```bash
-uv tool install dvc
+uv run dvc
 ```
+
+Run
+```bash
+uv run dvc pull
+```
+to get the latest data from the GCS bucket.
 
 To add artifacts or track changes run
 ```bash
-dvc add data/<path to data/model>
+uv run dvc add data/<path to data or model>
 ```
 This will create a `.dvc` file and write the actual data to `.gitignore` in `/data`.
 
