@@ -2,10 +2,10 @@
 
 ## Downloading data
 
-Data in the `/data` directory is tracked by dvc. To download data from COCO there is a script that downloads relevant images for traffic. To download, run
+Data in the `/data` directory is tracked by dvc. To download the KITTI dataset run
 
 ```bash
-uv run download-coco
+uv run download-kitti
 ```
 
 ## Tools
