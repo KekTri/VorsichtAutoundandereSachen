@@ -2755,12 +2755,20 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "dvc", extra = ["gs"] },
+    { name = "numpy" },
+    { name = "opencv-python" },
+    { name = "tabulate" },
+    { name = "torch" },
     { name = "ultralytics" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "dvc", extras = ["gs"], specifier = ">=3.67.1" },
+    { name = "numpy", specifier = ">=2.5.5" },
+    { name = "opencv-python", specifier = ">=5.1.0.95" },
+    { name = "tabulate", specifier = ">=0.10.0" },
+    { name = "torch", specifier = ">=2.16.0" },
     { name = "ultralytics", specifier = ">=8.4.246" },
 ]
 

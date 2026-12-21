@@ -9,6 +9,10 @@ authors = [
 requires-python = ">=3.14"
 dependencies = [
     "dvc[gs]>=3.67.1",
+    "numpy>=2.5.5",
+    "opencv-python>=5.1.0.95",
+    "tabulate>=0.10.0",
+    "torch>=2.16.0",
     "ultralytics>=8.4.246",
 ]
 
