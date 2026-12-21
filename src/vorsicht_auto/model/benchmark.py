@@ -156,11 +156,18 @@ def table_row(result: ModelResult, speed: Speed) -> dict[str, str | float | None
     }
 
 
-def print_table(results: list[ModelResult]) -> None:
+def format_table(results: list[ModelResult], tablefmt: str = "simple") -> str:
     rows = [table_row(result, speed) for result in results for speed in result.speed]
-    print("\n" + tabulate(rows, headers="keys", floatfmt=".2f", missingval="n/a"))
+    table = tabulate(rows, headers="keys", tablefmt=tablefmt, floatfmt=".2f", missingval="n/a")
     if any(r.quality is None for r in results):
-        print("\nn/a: model classes differ from dataset classes (fine-tune on the dataset first)")
+        table += "\n\nn/a: model classes differ from dataset classes (fine-tune on the dataset first)"
+    return table
+
+
+def append_markdown(file: Path, results: list[ModelResult], settings: Settings) -> None:
+    heading = f"## Benchmark ({settings.device}, imgsz {settings.imgsz})"
+    with file.open("a") as f:
+        f.write(f"{heading}\n\n{format_table(results, 'github')}\n")
 
 
 def save_json(file: Path, args: argparse.Namespace, settings: Settings, results: list[ModelResult]) -> None:
@@ -180,6 +187,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--warmup", type=int, default=5, help="untimed batches per batch size")
     parser.add_argument("--repeats", type=int, default=5, help="timed passes over all images")
     parser.add_argument("--output", type=Path, help="also save results as JSON")
+    parser.add_argument("--markdown", type=Path, help="also append results as Markdown (e.g. $GITHUB_STEP_SUMMARY)")
     return parser.parse_args()
 
 
@@ -194,9 +202,11 @@ def main() -> None:
         for model_file in args.model
     ]
 
-    print_table(results)
+    print("\n" + format_table(results))
     if args.output:
         save_json(args.output, args, settings, results)
+    if args.markdown:
+        append_markdown(args.markdown, results, settings)
 
 
 if __name__ == "__main__":
