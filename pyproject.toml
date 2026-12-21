@@ -9,10 +9,12 @@ authors = [
 requires-python = ">=3.14"
 dependencies = [
     "dvc[gs]>=3.67.1",
+    "ultralytics>=8.4.246",
 ]
 
 [project.scripts]
 download-kitti = "vorsicht_auto.data.download_kitti:main"
+benchmark = "vorsicht_auto.model.benchmark:main"
 
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]
