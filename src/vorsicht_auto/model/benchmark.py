@@ -1,214 +1,202 @@
-"""Benchmark latency and throughput of a YOLO model on KITTI val images.
-
-    uv run benchmark                                   # defaults below
-    uv run benchmark --device cpu --batch-sizes 1 8    # compare devices / batches
-
-Results are printed and written to metrics/benchmark.json.
-
-What we measure:
-  - Latency:    time for ONE image (batch size 1), as a distribution (mean, p50, p95)
-  - Throughput: images per second when feeding BATCHES of images
-"""
-
 import argparse
 import json
-import platform
 import time
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
-import ultralytics
+from tabulate import tabulate
 from ultralytics import YOLO
+from ultralytics.data.utils import IMG_FORMATS, check_det_dataset
 
-DEFAULT_MODEL = Path("models/yolov8n.pt")
-DEFAULT_IMAGES = Path("data/raw/kitti/images/val")
-OUTPUT_FILE = Path("metrics/benchmark.json")
+Batch = list[np.ndarray]
 
-CAMERA_RESOLUTION = (1242, 375)
-WARMUP_BATCHES = 3
 
-TIMING_NOTE = "end-to-end per call: preprocessing + inference + NMS, images already in memory"
+@dataclass(frozen=True)
+class Settings:
+    device: str
+    imgsz: int
+    warmup: int
+    repeats: int
 
-def pick_device(requested: str | None) -> str:
-    if requested:
-        return requested
+
+@dataclass(frozen=True)
+class Speed:
+    batch_size: int
+    latency_p50_ms: float
+    latency_p95_ms: float
+    throughput_img_s: float
+
+
+@dataclass(frozen=True)
+class Quality:
+    precision: float
+    recall: float
+    map50: float
+    map50_95: float
+
+
+@dataclass(frozen=True)
+class ModelResult:
+    model: str
+    params_m: float
+    size_mb: float
+    speed: list[Speed]
+    quality: Quality | None
+
+
+def pick_device(device: str | None) -> str:
+    if device:
+        return device
     if torch.cuda.is_available():
         return "cuda"
-    if torch.backends.mps.is_available():
+    if torch.mps.is_available():
         return "mps"
     return "cpu"
 
 
 def synchronize(device: str) -> None:
+    # GPU calls are asynchronous
     if device == "cuda":
         torch.cuda.synchronize()
     elif device == "mps":
         torch.mps.synchronize()
 
 
-def run_inference(
-    model: YOLO, images: list[np.ndarray], device: str, imgsz: int,
-) -> list:
-    return model.predict(
-        images, device=device, imgsz=imgsz, verbose=False
+def list_images(image_dir: Path) -> list[Path]:
+    return sorted(f for f in image_dir.iterdir() if f.suffix[1:].lower() in IMG_FORMATS)
+
+
+def read_image(file: Path, resolution: tuple[int, int]) -> np.ndarray:
+    image = cv2.imread(str(file))
+    if image is None:
+        raise ValueError(f"Could not read {file}")
+    return cv2.resize(image, resolution)  # one size for all images, like a real camera
+
+
+def load_images(image_dir: Path, num_images: int, resolution: tuple[int, int]) -> list[np.ndarray]:
+    files = list_images(image_dir)
+    if len(files) < num_images:
+        raise ValueError(f"Only {len(files)} images in {image_dir}")
+    return [read_image(f, resolution) for f in files[:num_images]]
+
+
+def make_batches(images: list[np.ndarray], batch_size: int) -> list[Batch]:
+    # full batches only
+    batches = [images[i:i + batch_size] for i in range(0, len(images) - batch_size + 1, batch_size)]
+    if not batches:
+        raise ValueError(f"Batch size {batch_size} > number of images {len(images)}")
+    return batches
+
+
+def time_predictions(model: YOLO, batches: list[Batch], settings: Settings) -> list[float]:
+    times = []
+    for i in range(settings.warmup + settings.repeats * len(batches)):
+        start = time.perf_counter()
+        model.predict(batches[i % len(batches)], device=settings.device, imgsz=settings.imgsz, verbose=False)
+        synchronize(settings.device)
+        if i >= settings.warmup:
+            times.append(time.perf_counter() - start)
+    return times
+
+
+def benchmark_speed(model: YOLO, images: list[np.ndarray], batch_size: int, settings: Settings) -> Speed:
+    times = time_predictions(model, make_batches(images, batch_size), settings)
+    p50, p95 = np.percentile(times, [50, 95]) * 1000
+    return Speed(batch_size, float(p50), float(p95), len(times) * batch_size / sum(times))
+
+
+def count_params(model: YOLO) -> int:
+    assert isinstance(model.model, torch.nn.Module)
+    return sum(p.numel() for p in model.model.parameters())
+
+
+def evaluate_quality(
+    model: YOLO, data_file: Path, class_names: dict[int, str], settings: Settings
+) -> Quality | None:
+    if model.names != class_names:
+        return None
+    box = model.val(data=str(data_file), device=settings.device, imgsz=settings.imgsz, plots=False, verbose=False).box
+    return Quality(box.mp, box.mr, box.map50, box.map)
+
+
+def benchmark_model(
+    model_file: Path,
+    images: list[np.ndarray],
+    batch_sizes: list[int],
+    data_file: Path,
+    class_names: dict[int, str],
+    settings: Settings,
+) -> ModelResult:
+    model = YOLO(model_file)
+    return ModelResult(
+        model=model_file.name,
+        params_m=count_params(model) / 1e6,
+        size_mb=model_file.stat().st_size / 1e6,
+        speed=[benchmark_speed(model, images, bs, settings) for bs in batch_sizes],
+        quality=evaluate_quality(model, data_file, class_names, settings),
     )
 
 
-def load_images(image_dir: Path, num_images: int) -> list[np.ndarray]:
-    files = sorted(image_dir.glob("*.png"))
-    if len(files) < num_images:
-        raise ValueError(f"Only {len(files)} images in {image_dir}, need {num_images}")
-
-    images = []
-    for file in files[:num_images]:
-        image = cv2.imread(str(file))
-        if image is None:
-            raise ValueError(f"Could not read image {file}")
-        images.append(cv2.resize(image, CAMERA_RESOLUTION))
-    return images
-
-
-def warm_up(
-    model: YOLO, images: list[np.ndarray], device: str, imgsz: int, runs: int
-) -> None:
-    for r in range(runs):
-        image = images[r % len(images)]  # works even if runs > len(images)
-        run_inference(model=model, images=[image], device=device, imgsz=imgsz)
-    synchronize(device)
-
-
-def measure_latency(
-    model: YOLO, images: list[np.ndarray], device: str, imgsz: int
-) -> list[float]:
-    latency = []
-    for image in images:
-        start = time.perf_counter()
-        run_inference(model=model, images=[image], device=device, imgsz=imgsz)
-        synchronize(device)
-        latency.append(time.perf_counter() - start)
-
-    return [l * 1000 for l in latency]
-
-
-def summarize_latency(latencies_ms: list[float]) -> dict[str, float]:
+def table_row(result: ModelResult, speed: Speed) -> dict[str, str | float | None]:
+    quality = result.quality
     return {
-        "mean": float(np.mean(latencies_ms)),
-        "std": float(np.std(latencies_ms)),
-        "min": float(np.min(latencies_ms)),
-        "p50": float(np.percentile(latencies_ms, 50)),
-        "p95": float(np.percentile(latencies_ms, 95)),
-        "max": float(np.max(latencies_ms)),
+        "model": result.model,
+        "params [M]": result.params_m,
+        "size [MB]": result.size_mb,
+        "batch": speed.batch_size,
+        "p50 [ms]": speed.latency_p50_ms,
+        "p95 [ms]": speed.latency_p95_ms,
+        "img/s": round(speed.throughput_img_s),
+        "P": quality.precision if quality else None,
+        "R": quality.recall if quality else None,
+        "mAP50": quality.map50 if quality else None,
     }
 
 
-def measure_throughput(
-    model: YOLO,
-    images: list[np.ndarray],
-    device: str,
-    imgsz: int,
-    batch_size: int,
-    repeats: int,
-) -> float:
-    num_batches = len(images) // batch_size
-    if num_batches == 0:
-        raise ValueError(f"batch size {batch_size} > number of images {len(images)}")
-    # Only full batches: a smaller last batch has a new shape (recompilation
-    # on GPU) and would not be representative.
-    batches = [
-        images[b * batch_size:(b + 1) * batch_size] for b in range(num_batches)
-    ]
+def print_table(results: list[ModelResult]) -> None:
+    rows = [table_row(result, speed) for result in results for speed in result.speed]
+    print("\n" + tabulate(rows, headers="keys", floatfmt=".2f", missingval="n/a"))
+    if any(r.quality is None for r in results):
+        print("\nn/a: model classes differ from dataset classes (fine-tune on the dataset first)")
 
-    # Every new batch shape is slow the first time (memory allocation, kernel
-    # compilation), so warm up each batch size separately.
-    for b in range(WARMUP_BATCHES):
-        run_inference(model=model, images=batches[b % num_batches], device=device, imgsz=imgsz)
-    synchronize(device)
 
-    throughputs = []
-    for _ in range(repeats):
-        start = time.perf_counter()
-        for batch in batches:
-            run_inference(model=model, images=batch, device=device, imgsz=imgsz)
-        synchronize(device)
-        elapsed = time.perf_counter() - start
-        # Count processed images, not len(images): leftovers are skipped
-        throughputs.append(num_batches * batch_size / elapsed)
-
-    return float(np.median(throughputs))
+def save_json(file: Path, args: argparse.Namespace, settings: Settings, results: list[ModelResult]) -> None:
+    output = {"args": vars(args), "settings": asdict(settings), "results": [asdict(r) for r in results]}
+    file.write_text(json.dumps(output, indent=2, default=str))
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
-    parser.add_argument("--images", type=Path, default=DEFAULT_IMAGES)
-    parser.add_argument("--num-images", type=int, default=100)
-    parser.add_argument("--device", default=None, help="cpu, mps or cuda (default: auto)")
-    parser.add_argument("--imgsz", type=int, default=640)
-    parser.add_argument("--warmup", type=int, default=10, help="unmeasured runs")
+    parser = argparse.ArgumentParser(description="Benchmark YOLO models: size, speed and detection quality")
+    parser.add_argument("--model", type=Path, nargs="+", default=[Path("models/yolov8n.pt")])
+    parser.add_argument("--data", type=Path, default=Path("data/raw/kitti/kitti.yaml"), help="dataset yaml")
+    parser.add_argument("--num-images", type=int, default=100, help="val images for speed")
     parser.add_argument("--batch-sizes", type=int, nargs="+", default=[1, 4, 8, 16])
-    parser.add_argument("--repeats", type=int, default=5, help="throughput passes (median)")
-    parser.add_argument("--output", type=Path, default=OUTPUT_FILE)
+    parser.add_argument("--resolution", type=int, nargs=2, default=[1242, 375], metavar=("WIDTH", "HEIGHT"))
+    parser.add_argument("--imgsz", type=int, default=640, help="model input size")
+    parser.add_argument("--device", help="cpu, mps or cuda (default: auto)")
+    parser.add_argument("--warmup", type=int, default=5, help="untimed batches per batch size")
+    parser.add_argument("--repeats", type=int, default=5, help="timed passes over all images")
+    parser.add_argument("--output", type=Path, help="also save results as JSON")
     return parser.parse_args()
-
-
-def environment_info(device: str) -> dict[str, str]:
-    return {
-        "device": device,
-        "machine": platform.machine(),
-        "processor": platform.processor(),
-        "os": platform.platform(),
-        "python": platform.python_version(),
-        "torch": torch.__version__,
-        "ultralytics": ultralytics.__version__,
-        "opencv": cv2.__version__,
-    }
 
 
 def main() -> None:
     args = parse_args()
-    device = pick_device(args.device)
+    settings = Settings(pick_device(args.device), args.imgsz, args.warmup, args.repeats)
+    data = check_det_dataset(args.data)
+    images = load_images(Path(data["val"]), args.num_images, tuple(args.resolution))
 
-    print(f"Loading model {args.model} on {device}")
-    model = YOLO(args.model)
-    images = load_images(args.images, args.num_images)
-    print(f"Loaded {len(images)} images from {args.images}")
+    results = [
+        benchmark_model(model_file, images, args.batch_sizes, args.data, data["names"], settings)
+        for model_file in args.model
+    ]
 
-    warm_up(model, images, device, args.imgsz, args.warmup)
-
-    latency = summarize_latency(measure_latency(model, images, device, args.imgsz))
-    throughput = {
-        str(bs): measure_throughput(model, images, device, args.imgsz, bs, args.repeats)
-        for bs in args.batch_sizes
-    }
-
-    results = {
-        "model": str(args.model),
-        "timing": TIMING_NOTE,
-        "config": {
-            "num_images": len(images),
-            "camera_resolution": list(CAMERA_RESOLUTION),
-            "imgsz": args.imgsz,
-            "warmup_runs": args.warmup,
-            "warmup_batches_per_batch_size": WARMUP_BATCHES,
-            "throughput_repeats": args.repeats,
-        },
-        "environment": environment_info(device),
-        "latency_ms": latency,
-        "throughput_img_per_s": throughput,
-    }
-
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(results, indent=2) + "\n")
-
-    print("\nLatency (batch size 1) [ms]")
-    for name, value in latency.items():
-        print(f"  {name:>6}: {value:8.2f}")
-    print("Throughput [images/s]")
-    for bs, value in throughput.items():
-        print(f"  batch {bs:>3}: {value:8.1f}")
-    print(f"\nWritten to {args.output}")
+    print_table(results)
+    if args.output:
+        save_json(args.output, args, settings, results)
 
 
 if __name__ == "__main__":
