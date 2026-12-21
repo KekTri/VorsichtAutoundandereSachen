@@ -4,3 +4,6 @@
 
 # macOS
 .DS_Store
+
+# ultralytics label caches
+*.cache

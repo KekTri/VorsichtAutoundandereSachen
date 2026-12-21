@@ -1,0 +1,72 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Model files, space-separated (empty = all in models/)"
+        default: ""
+      batch_sizes:
+        description: "Batch sizes, space-separated"
+        default: "1 4 8 16"
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths:
+      - "models/*.dvc"
+      - "data/*.dvc"
+      - "src/vorsicht_auto/model/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/benchmark.yml"
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+
+      # CPU-only torch; later steps use `uv run --no-sync` so it isn't replaced
+      - name: Install dependencies
+        run: uv sync --locked --extra cpu
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/1074616394685/locations/global/workloadIdentityPools/github/providers/vorsicht-auto-repo
+          service_account: github-benchmark@vorsicht-auto.iam.gserviceaccount.com
+
+      - name: Pull val data and models
+        run: uv run --no-sync dvc pull data/raw/kitti/images/val data/raw/kitti/labels/val data/raw/kitti/kitti.yaml models/*.dvc
+
+      - name: Run benchmark
+        env:
+          MODELS: ${{ inputs.models }}
+          BATCH_SIZES: ${{ inputs.batch_sizes || '1 4 8 16' }}
+        run: |
+          uv run --no-sync benchmark --device cpu \
+            --model ${MODELS:-models/*.pt} --batch-sizes $BATCH_SIZES \
+            --output benchmark.json --markdown "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmark
+          path: benchmark.json
+
+      - name: Attach results to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" benchmark.json --clobber
