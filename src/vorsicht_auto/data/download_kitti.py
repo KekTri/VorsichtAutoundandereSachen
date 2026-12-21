@@ -49,6 +49,11 @@ def main() -> None:
         files = select_files(z.namelist())
         z.extractall(DATA_DIR, members=files)
 
+    # remove path: and download:
+    yaml_file = DATA_DIR / "kitti.yaml"
+    lines = yaml_file.read_text().splitlines(keepends=True)
+    yaml_file.write_text("".join(l for l in lines if not l.startswith(("path:", "download:"))))
+
     print(f"Extracted {len(files)} files to {DATA_DIR}")
 
 
