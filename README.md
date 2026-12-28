@@ -1,5 +1,32 @@
 # VorsichtAuto
 
+## Models
+
+Models live in `models/` and are tracked with DVC.
+- [YOLOv8](https://docs.ultralytics.com/models/yolov8): nano and small model
+
+## Datasets
+
+Raw datasets live in `data/raw/` and are tracked with DVC. For each dataset there is either a link to the whole dataset or a script on how to reproduce the exact dataset.
+
+- [KITTI](https://www.cvlibs.net/datasets/kitti/): limited version of 1.500 images downloaded with a script (`uv run download-kitti`)
+
+## Benchmarking
+
+To benchmark different models on different datasets there is a script that runs inferences and computes latency, throughput and qualitative metrics. In GitHub actions, this script is also run to show current metrics.
+
+Try it locally with by running
+```bash
+uv run benchmark
+```
+
+Results (with default presets) are shown directly in the terminal.
+
+To save results to a file, change device, models, datasets and other settings, set the specific flag. Show all flags with
+```bash
+uv run benchmark --help
+```
+
 ## Tools
 
 ### Managing dependencies and virtual environments - uv
